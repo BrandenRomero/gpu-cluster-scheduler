@@ -1,0 +1,12 @@
+/scheduler
+/scheduler-broken
+*.exe
+*.o
+*.obj
+__pycache__/
+.venv/
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk

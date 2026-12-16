@@ -1,0 +1,9 @@
+# The first six short jobs arrive while the long job is running.
+Long 0 32 0 1 10
+S1 1 1 0 0 4
+S2 2 1 0 0 4
+S3 3 1 0 0 4
+S4 4 1 0 0 4
+S5 5 1 0 0 4
+S6 6 1 0 0 4
+S7 35 1 0 0 4

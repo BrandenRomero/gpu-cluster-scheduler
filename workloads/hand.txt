@@ -1,0 +1,6 @@
+# name arrival cpu io priority [tickets]
+P1 0 7 0 0
+P2 2 4 0 0
+P3 4 1 0 0
+P4 5 4 0 0
+P5 20 2 0 0
