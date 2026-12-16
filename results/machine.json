@@ -1,0 +1,10 @@
+{
+  "cpu": "AMD Ryzen 7 7435HS",
+  "guest_logical_cpus": 2,
+  "guest_memory_kib": 1509352,
+  "os": "Alpine Linux v3.23",
+  "kernel": "6.18.60-0-virt",
+  "architecture": "x86_64",
+  "python": "3.12.16",
+  "compiler": "gcc (Alpine 15.2.0) 15.2.0"
+}

@@ -1,0 +1,8 @@
+gcc  -O2 -std=c11 -Wall -Wextra -pthread  -o scheduler src/scheduler.c 
+gcc  -O2 -std=c11 -Wall -Wextra -pthread -DBROKEN_MLFQ  -o scheduler-broken src/scheduler.c 
+sh tests/check.sh
+PASS three hand-calculated traces and all metrics
+PASS blocked I/O and no simultaneous dispatch of the same job
+PASS reproducible starvation and MLFQ repair
+PASS lottery accuracy and invalid input handling
+python3 bench/run.py --compiler "gcc"
