@@ -1,0 +1,235 @@
+% Based on the official IEEEtran 1.8b conference starter (bare_conf.tex).
+% Manuscript draft and revisions assisted by OpenAI Codex.
+\documentclass[conference,letterpaper]{IEEEtran}
+\usepackage{cite}
+\usepackage{graphicx}
+\usepackage{amsmath}
+\usepackage{fancyvrb}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{iftex}
+\ifXeTeX
+  \usepackage{fontspec}
+  \IfFileExists{times.ttf}{%
+    \setmainfont{times.ttf}[BoldFont=timesbd.ttf,ItalicFont=timesi.ttf,BoldItalicFont=timesbi.ttf,
+    SmallCapsFont=texgyretermes-regular.otf,SmallCapsFeatures={Letters=SmallCaps}]}{%
+    \setmainfont{texgyretermes-regular.otf}[BoldFont=texgyretermes-bold.otf,
+    ItalicFont=texgyretermes-italic.otf,BoldItalicFont=texgyretermes-bolditalic.otf]}
+  \setmonofont{lmmono10-regular.otf}
+\fi
+\makeatletter
+\let\tableinput\@@input
+\makeatother
+\newcommand{\repourl}{\url{https://github.com/BrandenRomero/gpu-cluster-scheduler}}
+
+\begin{document}
+\title{Latency and Starvation in a 40-Slot GPU Cluster Scheduling Simulator}
+\author{
+\IEEEauthorblockN{Branden Romero}
+\IEEEauthorblockA{CS-4310\\Cal Poly Pomona\\brandenr@cpp.edu}
+\and
+\IEEEauthorblockN{Jonathan Campbell}
+\IEEEauthorblockA{CS-4310\\Cal Poly Pomona}
+\and
+\IEEEauthorblockN{Joe Ramos}
+\IEEEauthorblockA{CS-4310\\Cal Poly Pomona}
+}
+\maketitle
+
+\begin{abstract}
+Shared GPU queues must serve short requests promptly while preserving progress for longer jobs. We built a C11 discrete-event simulator with 40 interchangeable slots and seven scheduling policies. We ran each policy five times on three synthetic workloads covering a convoy, a mix of compute and I/O, and sustained contention. Each run recorded ready waiting, first response, turnaround, context switches, and completion time. On the mixed workload, the median across runs of the 99th-percentile response was 42 simulated milliseconds for first-come, first-served and 4 milliseconds for the multilevel feedback queue. Shortest remaining time first reduced mean turnaround from 45.83 to 22.00 simulated milliseconds on the same workload. A separate one-slot test reproduced starvation in all five runs of the feedback queue without priority boosts. Adding a boost every 25 simulated milliseconds allowed the affected job to finish at 152 milliseconds in all five runs. These results favor measuring response tails and individual progress alongside average turnaround when choosing a scheduling policy for a shared queue.
+\end{abstract}
+\begin{IEEEkeywords}
+discrete-event simulation, GPU clusters, job scheduling, lottery scheduling, starvation
+\end{IEEEkeywords}
+
+\section{Introduction}
+The order in which jobs receive a slot determines whether short jobs start promptly and whether long jobs continue to make progress. Under sustained demand, a policy can improve average response by deferring a small minority of jobs. It can also move jobs between slots more often, making that average sensitive to the cost of switching. Users with interactive jobs and owners of large batch runs therefore have different reasons to care about the same queue.
+
+We built a simulator to isolate the effects of dispatch policy under the same workload and capacity. Its shared queue serves interchangeable slots. Jobs can arrive after time zero and can return to the queue after blocking for I/O. This model gives each policy the same arrival times, service demands, and I/O delays.
+
+The project contributes the following.
+\begin{itemize}
+\item A single executable that models seven dispatch policies and emits comparable traces and latency measurements.
+\item A paired starvation test that holds the job stream fixed while changing the priority-boost rule.
+\item A five-run policy matrix, a round-robin sweep, and a ticket-share experiment with raw results and plotting scripts.\footnote{\repourl}
+\end{itemize}
+Section II defines the policy distinctions needed for the comparison. Sections III and IV describe the simulator and its implementation. Section V reports the experiments. Sections VI through VIII interpret the results, relate them to deployed schedulers, and summarize the findings.
+
+\section{Background}
+\subsection{Ordering and Preemption}
+First-come, first-served (FCFS) starts the oldest ready job and lets it keep the slot until it finishes or blocks. Shortest job first (SJF) picks the shortest eligible burst at dispatch. Shortest remaining time first (SRTF) can also replace a running job when the queue contains a shorter remaining burst. The comparison assumes exact burst knowledge for SJF and SRTF. Round robin (RR) requires only a time quantum. It rotates a job to the end of the ready queue when a slice expires \cite{ostep-sched}.
+
+\subsection{Feedback, Priority, and Tickets}
+Strict priority can keep a runnable low-priority job waiting as long as higher-priority work continues to arrive. A multilevel feedback queue (MLFQ) estimates short activity from observed slice use and can periodically boost priority to counter starvation \cite{ostep-mlfq}. Lottery scheduling instead gives each ready job a probability of service proportional to its share of the eligible tickets \cite{lottery}. The probability applies to repeated draws while eligibility and ticket counts are fixed. A finite job's fraction of service can differ as other jobs finish or block.
+
+\section{Design}
+\subsection{State and Event Ownership}
+Fig.~\ref{fig:architecture} shows the simulator's state and control flow. The workload loader validates each record and sets its next ready time to the supplied arrival. Job state holds the remaining burst, time already served, priority, ticket count, queue order, I/O state, and the timestamps used for measurement. A slot owns the currently dispatched job and the open Gantt interval. Each job can be attached to at most one slot. Moving a job changes both the job and slot state before the next event is processed.
+
+\begin{figure}[!t]
+\centering\includegraphics[width=\columnwidth]{architecture.pdf}
+\caption{Simulator state and dispatch path. Drawn by \texttt{bench/plot.py} from the components in \texttt{src/scheduler.c}.}
+\label{fig:architecture}
+\end{figure}
+
+The event loop adds jobs arriving or returning from I/O, processes expired slices, fills idle slots, and applies eligible preemptions. It advances to the earliest arrival, wakeup, completion, slice boundary, or active MLFQ boost. An arriving job enters before a job rotated at the same timestamp. A preemptive policy retains the running job on a tie. These rules make deterministic traces comparable across repeated executions.
+
+\subsection{Service and Starvation Rules}
+A row contains arrival time, burst length, optional I/O delay, priority, and tickets. When the I/O delay is positive, its job has two equal bursts with an intervening block. Independent delays can overlap. A slot is available to other jobs while a job blocks. SRTF ranks the remaining time in the current burst, which makes the scope of its lookahead explicit.
+
+MLFQ grants 2 and 4 ms at the top and middle levels. The bottom level uses FCFS subject to higher-level preemption. A job that exhausts a slice moves down. A job interrupted by a higher queue retains its slice usage. Blocking before exhaustion preserves the level and resets the slice on return. The fixed build promotes all unfinished jobs every 25 ms while retaining their queue order. The broken build compiles out that promotion. Lottery dispatch takes one draw per slot from the still-eligible jobs in a one-millisecond interval, so the same job cannot win two slots concurrently.
+
+\subsection{Accounting}
+For job \(j\) with arrival \(a_j\), first dispatch \(f_j\), and completion \(c_j\), response and turnaround satisfy
+\begin{equation}
+R_j=f_j-a_j,\qquad T_j=c_j-a_j.
+\label{eq:metrics}
+\end{equation}
+Waiting accumulates only during ready intervals when the job has no slot. For a completed job, turnaround equals waiting plus service and blocked time. A context switch counts a direct handoff between different jobs on the same slot. An idle interval ends the previous run of handoffs and switching has zero simulated duration. The reporting code uses (1) for each completed job and retains individual results for percentile calculation.
+
+\section{Implementation}
+The implementation is available at \repourl{} \cite{repo}. The scheduler is 472 lines of C11 in one source file, using standard C library allocation, parsing, and reporting. The Makefile builds the normal and broken versions from the same file with \texttt{-Wall}, \texttt{-Wextra}, and \texttt{-pthread}. The simulator executes in one host thread. It models contention in queue state and simulated time.
+
+The more delicate part was keeping transitions and accounting in agreement. A preempted job must become eligible again without erasing its accumulated wait or assigning it to two slots. The tests compare FCFS, SJF, and SRTF on a five-job workload with independently derived Gantt traces and verify I/O waiting, exclusive dispatch, the starvation demonstration, and lottery accuracy. Both build targets passed the same suite on Linux. The lottery uses SplitMix64 mixing with rejection sampling for the ticket range \cite{splitmix}. Seed selection lives in the experiment driver so that a run can be repeated without relying on a clock-derived seed.
+
+From a clean checkout, \texttt{make check} compiles both versions and runs the correctness suite. \texttt{make measure} repeats the experiments and \texttt{make figures} regenerates the paper artifacts. The Python driver records each trial in CSV and preserves latency histograms for the full policy matrix. An untouched data copy allows regenerated figures to be compared to the original machine's results.
+
+\section{Results}
+\subsection{Experimental Setup}
+We ran the compiled simulator on a local AMD Ryzen 7 7435HS host with 8 physical cores, 16 logical processors, and 16 GiB RAM. A VirtualBox guest ran Alpine Linux 3.23 on x86-64 with two vCPUs, 1.5 GiB configured RAM, and kernel 6.18.60-0-virt. The executable used GCC 15.2.0 with optimization level \texttt{-O2}. Python 3.12.16 drove each run and timed child execution plus output capture. The 40 slots are simulated capacity. The convoy workload places a long job ahead of short arrivals. The mixed workload includes compute-heavy jobs and jobs that return from I/O. The starvation workload starts long jobs before a sustained stream of short arrivals.
+
+We replicated each input row 40 times at its existing arrival timestamp so that the pattern would occupy a 40-slot queue. Each policy/workload pair and each quantum ran five times. Lottery draws used seeds 42 through 46. We compute nearest-rank percentiles within each trial and report the median and minimum-to-maximum spread across trials. Table~\ref{tab:timing} records FCFS durations; Table~\ref{tab:matrix} reports each policy's simulated duration.
+
+\begin{table}[!htbp]
+\caption{FCFS workload sizes and run durations}
+\label{tab:timing}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+Workload & Jobs & Sim. (ms) & Wall (ms)\\
+\midrule
+\tableinput{time-table.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Reproducing Starvation}
+One long job named Low starts alone, uses its 2 ms and 4 ms slices, and reaches the bottom queue. Starting at time 6, one 1 ms job arrives at the top every millisecond. Each variant runs for 200 simulated ms on one slot. The exact failing and passing output lines are shown in Fig.~\ref{fig:failure}. An unfinished turnaround appears as \texttt{-1}. Low remained unfinished in five of five broken runs and five of five strict-priority runs. The fixed build finished Low at 152 ms in all five runs.
+
+\begin{figure*}[!t]
+\centering
+\begin{minipage}{.87\textwidth}
+\textbf{Broken MLFQ, trial 1}
+\VerbatimInput[fontsize=\footnotesize]{broken-stdout.txt}
+\textbf{Fixed MLFQ, trial 1}
+\VerbatimInput[fontsize=\footnotesize]{fixed-stdout.txt}
+\end{minipage}
+\caption{Verbatim job and summary lines. Generated by \texttt{bench/run.py} and extracted by \texttt{bench/paper\_data.py}.}
+\label{fig:failure}
+\end{figure*}
+
+With the boost omitted, short arrivals keep the top queue continuously eligible. Restoring the boost periodically makes Low eligible at the same level as those arrivals. Low received 18 ms of service in the fixed run versus 6 ms in the broken run. At the cutoff, the fixed run completed 183 jobs and the broken run completed 194.
+
+\subsection{Policy Matrix and Latency Percentiles}
+Table~\ref{tab:matrix} compares the policy matrix against FCFS for each workload. Each row reports the median and full spread for run-level means, direct switches, and simulated span. For the mixed queue, SRTF reduced mean turnaround from 45.83 to 22.00 ms. MLFQ reported 30.00 ms and RR at 4 ms reported 37.17 ms. The two duration measures describe different quantities. A mixed FCFS run spans 58 ms of simulated time, with median wall execution and capture time of 5.73 ms.
+
+\begin{table*}[!t]
+\caption{Policy matrix across five trials with 40 simulated slots}
+\label{tab:matrix}
+\centering\footnotesize
+\begin{tabular}{llrrrrr}
+\toprule
+Workload & Policy & Mean wait (ms) & Mean turnaround (ms) & Mean response (ms) & Switches (count) & Span (ms)\\
+\midrule
+\tableinput{matrix.tex}
+\bottomrule
+\end{tabular}
+\par\smallskip Values are median [minimum, maximum]. RR uses a 4 ms quantum. Durations are simulated.
+\end{table*}
+
+Fig.~\ref{fig:response} shows p50, p95, and p99 first response for the mixed workload. The median p99 was 42 ms for FCFS and 4 ms for MLFQ. SRTF had a p50 response of zero and a p99 response of 36 ms. Table~\ref{tab:tails} gives equivalent percentiles for ready waiting and turnaround. On this workload the p99 turnaround for SRTF was 58 ms, even though its p50 turnaround was 11 ms.
+
+\begin{figure}[!htbp]
+\centering\includegraphics[width=\columnwidth]{response.pdf}
+\caption{Mixed-workload first-response percentiles. Markers are medians and bars are full ranges. Generated by \texttt{bench/run.py}, plotted by \texttt{bench/plot.py}.}
+\label{fig:response}
+\end{figure}
+
+\begin{table*}[!t]
+\caption{Mixed-workload waiting and turnaround percentiles}
+\label{tab:tails}
+\centering\footnotesize
+\begin{tabular}{lrrrrrr}
+\toprule
+ & \multicolumn{3}{c}{Ready waiting (simulated ms)} & \multicolumn{3}{c}{Turnaround (simulated ms)}\\
+\cmidrule(lr){2-4}\cmidrule(lr){5-7}
+Policy & p50 & p95 & p99 & p50 & p95 & p99\\
+\midrule
+\tableinput{tails.tex}
+\bottomrule
+\end{tabular}
+\par\smallskip Values are median [minimum, maximum] across five trials.
+\end{table*}
+
+\subsection{Round-Robin Quantum}
+We swept the quantum from 1 ms through each workload's longest compute burst and used 4 ms as the within-policy baseline. Table~\ref{tab:quantum} gives the baseline and minimum mean waiting configurations; Fig.~\ref{fig:quantum} shows the full sweep for the mixed case. The 1 ms quantum minimized mean wait in all three sweeps. For the mixed jobs, the median wait dropped from 24.67 to 18.67 ms while the switch count increased from 680 to 2,200.
+
+\begin{table}[!htbp]
+\caption{Round-robin baseline and minimum wait}
+\label{tab:quantum}
+\centering\footnotesize
+\begin{tabular}{lrrr}
+\toprule
+Workload & \(q\) (ms) & Mean wait (ms) & Switches (count)\\
+\midrule
+\tableinput{quantum-table.tex}
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[!htbp]
+\centering\includegraphics[width=\columnwidth]{quantum.pdf}
+\caption{Mixed-workload quantum sweep. Lines are trial medians and bands are full ranges. Dashed lines mark the baseline. Generated by \texttt{bench/run.py}, plotted by \texttt{bench/plot.py}.}
+\label{fig:quantum}
+\end{figure}
+
+\subsection{Lottery Ticket Shares}
+Three always-eligible jobs with 50, 30, and 20 tickets provide a known share baseline. We repeated three observation lengths with five seeds. Table~\ref{tab:lottery} shows share medians and ranges. The million-quantum ranges were narrower than the 1,000-quantum ranges for all three jobs.
+
+\begin{table*}[!t]
+\caption{Lottery share by observation length across five seeds}
+\label{tab:lottery}
+\centering\footnotesize
+\begin{tabular}{rrrr}
+\toprule
+Quanta (count) & 50-ticket job (\%) & 30-ticket job (\%) & 20-ticket job (\%)\\
+\midrule
+\tableinput{lottery-table.tex}
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\section{Discussion}
+The convoy case isolates the cost of leaving a long burst on every slot. When the first short jobs arrive, SJF has already committed the slots to long jobs. It produces the same mean wait as FCFS. SRTF interrupts the long bursts and cuts mean wait from 23.62 to 0.88 ms. The number of short jobs also explains why the starvation matrix can show a p99 of zero first response under strict priority while the one-slot reproduction leaves Low unfinished. A policy can look favorable in a percentile and still harm a class smaller than the percentile's tail.
+
+The mixed workload separates interactive and batch goals. MLFQ keeps short, frequently blocking jobs high in the queue, giving a small p99 response without requiring a future burst estimate. SRTF minimizes the observed mean turnaround by choosing the least remaining service. A laptop policy would favor first response and use a boost to keep long jobs progressing. A batch cluster could optimize turnaround with a bound on how long a job waits. Burst prediction and accounting for the cost of checkpointing would matter before applying this conclusion to real jobs.
+
+The 1 ms quantum matches the shortest bursts in these workloads. It lets more short jobs finish in their first turn and makes returning I/O jobs eligible sooner. In the mixed trace, it also causes over three times as many slot handoffs as the 4 ms setting. The simulator assigns those handoffs zero cost. Adding a measured checkpoint or switching cost could change which quantum is preferable. The workload replication creates synchronized arrivals, the GPU slots are homogeneous, and the two bursts and I/O delays are specified in advance. Those choices make diffs between policies easy to interpret and limit generalization to production traffic.
+
+The host wall measurements include process creation, text formatting, and output transfer to the driver, so they characterize the benchmark executable and its output path. A next experiment would use jittered arrivals and replay an independently collected job trace. It would sweep measured switching costs and report long-job waiting separately from aggregate percentiles.
+
+\section{Related Work}
+Tiresias addresses unpredictable distributed-training job lengths and placement. Its attained-service approach motivates comparing policies that learn from observed service against our exact-burst SRTF baseline \cite{tiresias}. Gandiva exploits the iterative structure of training to time-share GPUs and place jobs based on observed behavior \cite{gandiva}. Our model makes a switch instantaneous and instead counts every direct handoff.
+
+Themis defines fairness in terms of application progress and uses a two-level allocation mechanism \cite{themis}. Our lottery experiment checks the narrower property of dispatch share on a fixed ticket pool. Gavel accounts for heterogeneous accelerator throughput when computing allocations \cite{gavel}. The interchangeable slots here isolate the effect of ordering and preemption. They cannot represent a job whose service rate changes with device type.
+
+\section{Conclusion}
+The simulator ran seven policies on shared 40-slot queues and reproduced the starvation failure in five of five broken trials. A periodic boost finished the affected job at 152 simulated ms in all five fixed trials. On the mixed workload, MLFQ reduced median p99 response from 42 to 4 ms relative to FCFS, and SRTF cut mean turnaround from 45.83 to 22.00 ms. The choice of policy depends on whether quick first response, early completion, or progress for every job has priority.
+
+\section*{Use of Generative AI}
+OpenAI Codex assisted with adapting the existing scheduling project, drafting portions of the C and Python code, preparing the figures and manuscript, and checking the build and reported results. Revisions for this submission expanded the three-run comparison to five trials, added job-level latency percentiles, and tied the paper's numerical tables and failure excerpts to the captured Linux outputs.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+\end{document}

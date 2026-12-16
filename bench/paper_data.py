@@ -49,6 +49,13 @@ for workload, policy in product(("convoy", "mixed", "starvation"), policies):
 emit("matrix.tex", body)
 
 body = ""
+for policy in policies:
+    rows = trials_for("mixed", policy)
+    body += cells((policy, *(range_for(rows, f"{metric}_p{p}_ms")
+                             for metric in ("wait", "turnaround") for p in (50, 95, 99))))
+emit("tails.tex", body)
+
+body = ""
 for workload in ("convoy", "mixed", "starvation"):
     quanta = sorted({int(r["quantum_ms"]) for r in trials if r["experiment"] == "quantum"
                      and r["workload"] == workload})

@@ -2,7 +2,7 @@
 
 ## What the project is
 
-A C11 discrete-event simulator for a shared queue of jobs on interchangeable GPU slots. It implements FCFS, SJF, SRTF, round robin, multilevel feedback queues (MLFQ), strict priority, and lottery scheduling. The broken target omits MLFQ priority boosts so short arrivals can starve a long job. This project grew out of Branden Romero’s earlier CPU scheduling work. OpenAI Codex assisted with the C implementation, tests, benchmark harness, figures, and manuscript.
+A C11 discrete-event simulator for a shared queue of jobs on interchangeable GPU slots. It implements FCFS, SJF, SRTF, round robin, multilevel feedback queues (MLFQ), strict priority, and lottery scheduling. The broken target omits MLFQ priority boosts so short arrivals can starve a long job. This project grew out of Branden Romero’s earlier CPU scheduling work. OpenAI Codex assisted with the C implementation, tests, benchmark harness, figures, and manuscript. The lottery's pseudorandom generator follows the SplitMix design of Steele, Lea, and Flood. [SPLITMIX paper](https://doi.org/10.1145/2660193.2660195)
 
 ## Prerequisites and versions
 
